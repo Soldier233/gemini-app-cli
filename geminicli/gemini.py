@@ -296,6 +296,8 @@ class GeminiApp:
 
     def _open_folder_menu(self):
         """Press the folder button and return the open menu, or None."""
+        ax.post_key(ax.KEY_ESCAPE)      # never toggle against a stale menu
+        time.sleep(0.35)
         main = self.main_group()
         button = ax.find_first(
             main, lambda e: e.role == "AXButton" and e.description == FOLDER_BUTTON,
@@ -307,7 +309,7 @@ class GeminiApp:
         for _ in range(15):
             time.sleep(0.35)
             menus = ax.find_all(self.root, lambda e: e.role == "AXMenu",
-                                max_depth=14, skip_roles=())
+                                max_depth=14, skip_roles=("AXMenuBar", "AXOutline"))
             for menu in menus:
                 if any(ADD_FOLDER_ITEM in (k.title or "") for k in menu.children()):
                     return menu
@@ -334,7 +336,7 @@ class GeminiApp:
             return False
         return os.path.realpath(os.path.expanduser(a)) == os.path.realpath(os.path.expanduser(b))
 
-    def _allow_folder_access(self, timeout: float = 6.0) -> bool:
+    def _allow_folder_access(self, timeout: float = 1.5) -> bool:
         """Answer the 'allow Gemini to access this folder' sheet, if shown."""
         deadline = time.time() + timeout
         while time.time() < deadline:
