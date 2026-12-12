@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 
@@ -99,6 +100,10 @@ def build_parser() -> argparse.ArgumentParser:
                      help="ask macOS to show the Accessibility permission prompt")
     doc.add_argument("--tree", action="store_true", help="print the accessibility tree")
     doc.add_argument("--depth", type=int, default=12, help="tree depth for --tree")
+
+    sk = sub.add_parser("skill", help="install this tool as a DeepSeek Harness skill")
+    sk.add_argument("action", nargs="?", choices=["install", "uninstall", "status"],
+                    default="status")
 
     return p
 
@@ -363,6 +368,57 @@ def cmd_wait(args) -> int:
     return 0
 
 
+SKILL_NAME = "gemini-app-cli"
+
+
+def _repo_root() -> str:
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _skill_dest() -> str:
+    home = os.environ.get("DSH_HOME") or os.path.join(os.path.expanduser("~"), ".dsh")
+    return os.path.join(home, "skills", SKILL_NAME)
+
+
+def cmd_skill(args) -> int:
+    source = os.path.join(_repo_root(), "skills", SKILL_NAME)
+    dest = _skill_dest()
+    action = args.action
+
+    if action == "status":
+        if os.path.islink(dest) and os.path.realpath(dest) == os.path.realpath(source):
+            print(f"installed: {dest} -> {source}")
+        elif os.path.exists(dest):
+            print(f"present but not ours: {dest}")
+        else:
+            print(f"not installed (run: gcli skill install)")
+        return 0
+
+    if action == "uninstall":
+        if os.path.islink(dest) and os.path.realpath(dest) == os.path.realpath(source):
+            os.unlink(dest)
+            print(f"removed {dest}")
+            return 0
+        print(f"nothing to remove at {dest}")
+        return 0
+
+    if not os.path.isfile(os.path.join(source, "SKILL.md")):
+        print(f"error: skill not found at {source}", file=sys.stderr)
+        return 2
+    parent = os.path.dirname(dest)
+    os.makedirs(parent, exist_ok=True)
+    if os.path.islink(dest) or os.path.isfile(dest):
+        os.unlink(dest)
+    elif os.path.isdir(dest):
+        print(f"error: {dest} is a real directory; move it away first", file=sys.stderr)
+        return 2
+    os.symlink(source, dest)
+    print(f"installed {dest} -> {source}")
+    print("start a new DeepSeek Harness session (or keep working) and the skill appears as")
+    print(f"`{SKILL_NAME}` in the skill catalog")
+    return 0
+
+
 def cmd_doctor(args) -> int:
     print(f"gcli {__version__}")
     print(f"python      {sys.executable}")
@@ -408,7 +464,7 @@ def cmd_doctor(args) -> int:
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     known = {"ask", "send", "a", "read", "show", "new", "status", "mode", "chats",
-             "list", "open", "wait", "doctor", "folders", "folder",
+             "list", "open", "wait", "doctor", "folders", "folder", "skill",
              "-h", "--help", "--version"}
     if argv and argv[0] not in known and not argv[0].startswith("-"):
         argv = ["ask", *argv]
@@ -430,6 +486,7 @@ def main(argv=None) -> int:
         "wait": cmd_wait,
         "doctor": cmd_doctor,
         "folders": cmd_folders, "folder": cmd_folders,
+        "skill": cmd_skill,
     }
     try:
         return handlers[args.command](args)

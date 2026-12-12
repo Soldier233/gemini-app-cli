@@ -78,6 +78,19 @@ $ gcli ask "把 reports/ 里的三个 docx 合并成一份，并生成目录"
 
 退出码：`0` 成功，`1` 超时，`2` 环境问题（没授权 / 应用没开）。
 
+## 作为 Skill 使用（DeepSeek Harness）
+
+仓库里带了一个 DSH skill（`skills/gemini-app-cli/SKILL.md`），装上之后 Agent 会自己知道怎么用它：
+
+```bash
+./gcli skill install     # 软链到 ~/.dsh/skills/gemini-app-cli
+./gcli skill status      # 看装没装
+./gcli skill uninstall   # 卸载
+```
+
+装完在 DeepSeek Harness 里新开一个会话，技能目录里就会出现 `gemini-app-cli`，你直接说
+「让 Gemini 帮我…」它就会走这个工具。软链指向仓库，改 `SKILL.md` 立刻生效。
+
 ## 关于「任务模式」
 
 Gemini 的输入框支持两种模式：
@@ -149,6 +162,7 @@ gcli                 启动脚本
 geminicli/ax.py      ctypes 封装的 Accessibility / CGEvent
 geminicli/gemini.py  Gemini 应用驱动（定位元素、发消息、读回答、挂文件夹）
 geminicli/cli.py     命令行入口
+skills/gemini-app-cli/SKILL.md   DSH skill（`gcli skill install` 安装）
 tools/axdump.py      打印无障碍树，调试用
 ```
 
