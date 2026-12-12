@@ -195,7 +195,16 @@ class GeminiApp:
         for part in parts:
             if not out or out[-1] != part:
                 out.append(part)
-        return "\n".join(out)
+        text = "\n".join(out)
+        # U+FFFC marks inline media/citation chips the app renders in place
+        text = text.replace("\ufffc", "")
+        lines = [line.rstrip() for line in text.split("\n")]
+        cleaned = []
+        for line in lines:
+            if not line.strip() and (not cleaned or not cleaned[-1].strip()):
+                continue
+            cleaned.append(line)
+        return "\n".join(cleaned).strip()
 
     def last_row_text(self) -> str:
         rows = self.rows()

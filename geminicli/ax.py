@@ -544,6 +544,13 @@ def find_first(root: Element, pred, max_depth: int = 60, skip_roles=DEFAULT_SKIP
     return None
 
 
+#: Progress labels the app shows while a turn runs; not part of the answer
+UI_LABELS = frozenset({
+    "正在深入思考", "思考中", "已收起", "展开", "已展开", "已完成", "运行中",
+    "Thinking", "Thinking…", "Show more",
+})
+
+
 def all_text(el: Element, max_depth: int = 30) -> list[str]:
     """Collect every readable string in a subtree, in document order."""
     out = []
@@ -556,8 +563,17 @@ def all_text(el: Element, max_depth: int = 30) -> list[str]:
             v = node.str_attr("AXValue")
             if v:
                 out.append(v)
-        elif role in ("AXHeading", "AXLink", "AXButton"):
-            pass  # headings are truncated; skip to avoid noise
+        elif role == "AXHeading":
+            # Section headings inside an answer arrive as AXHeading; the label
+            # is truncated around 100 chars, which is fine for real headings.
+            v = node.str_attr("AXDescription") or ""
+            v = v.strip()
+            if v.endswith("..."):
+                v = v[:-3].rstrip() + " …"
+            if v and v not in UI_LABELS:
+                out.append(v)
+        elif role in ("AXLink", "AXButton"):
+            pass  # UI chrome
         elif role in ("AXTextArea", "AXTextField"):
             v = node.str_attr("AXValue")
             if v:
