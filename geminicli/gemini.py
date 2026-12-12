@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 
@@ -11,6 +12,10 @@ APP_PATH = "/Applications/Gemini.app"
 BUNDLE_ID = "com.google.GeminiMacOS"
 
 MAIN_ANCHOR = "tab_stop_model_selector"
+FOLDER_BUTTON = "文件夹"
+ADD_FOLDER_ITEM = "添加新文件夹"
+FILE_PANEL_TITLE = "打开"
+CHOOSE_FOLDER_BUTTON = "选择文件夹"
 STOP_BUTTON = "stop_button"
 SCRUBBER = "chat.turnNavigationScrubber"
 
@@ -82,10 +87,12 @@ class GeminiApp:
         self.close()
 
     # -- discovery ---------------------------------------------------------
-    def window(self) -> ax.Element:
-        for child in self.root.children():
-            if child.role == "AXWindow":
-                return child
+    def window(self, attempts: int = 12) -> ax.Element:
+        for _ in range(attempts):
+            for child in self.root.children():
+                if child.role == "AXWindow":
+                    return child
+            time.sleep(0.2)
         raise GeminiError("Gemini window not found")
 
     def _anchor(self, identifier: str) -> ax.Element | None:
@@ -266,6 +273,274 @@ class GeminiApp:
                 btn.press()
                 return
         raise GeminiError(f"conversation not found: {title!r}")
+
+    # -- folders -----------------------------------------------------------
+    def attached_folders(self) -> list[str]:
+        """Names of the folder chips currently attached to the composer."""
+        try:
+            main = self.main_group()
+        except GeminiError:
+            return []
+        known = {FOLDER_BUTTON, "附加", "共享屏幕", "移除", "提交", "对话", "任务"}
+        chips = []
+        for child in main.children():
+            if child.role != "AXButton":
+                continue
+            desc = (child.description or "").strip()
+            if not desc or desc in known:
+                continue
+            if desc.startswith("使用麦克风") or desc.endswith("选择模型"):
+                continue
+            chips.append(desc)
+        return chips
+
+    def _open_folder_menu(self):
+        """Press the folder button and return the open menu, or None."""
+        main = self.main_group()
+        button = ax.find_first(
+            main, lambda e: e.role == "AXButton" and e.description == FOLDER_BUTTON,
+            max_depth=4,
+        )
+        if button is None:
+            return None
+        button.press()
+        for _ in range(15):
+            time.sleep(0.35)
+            menus = ax.find_all(self.root, lambda e: e.role == "AXMenu",
+                                max_depth=14, skip_roles=())
+            for menu in menus:
+                if any(ADD_FOLDER_ITEM in (k.title or "") for k in menu.children()):
+                    return menu
+        return None
+
+    def folder_choices(self) -> list[tuple[str, str]]:
+        """Folders the app offers in its own menu, as (name, path)."""
+        ax.post_key(ax.KEY_ESCAPE)
+        time.sleep(0.3)
+        menu = self._open_folder_menu()
+        if menu is None:
+            return []
+        choices = []
+        for _depth, el in ax.walk(menu, 0, 6):
+            if el.role == "AXMenuItem" and el.title and ADD_FOLDER_ITEM not in el.title:
+                if "AXPress" in el.action_names():
+                    choices.append((el.title, el.value or ""))
+        ax.post_key(ax.KEY_ESCAPE)      # do not leave the menu open
+        return choices
+
+    @staticmethod
+    def _same_path(a: str, b: str) -> bool:
+        if not a or not b:
+            return False
+        return os.path.realpath(os.path.expanduser(a)) == os.path.realpath(os.path.expanduser(b))
+
+    def _allow_folder_access(self, timeout: float = 6.0) -> bool:
+        """Answer the 'allow Gemini to access this folder' sheet, if shown."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            sheet = ax.find_first(self.window(), lambda e: e.role == "AXSheet", max_depth=6)
+            if sheet is not None:
+                allow = ax.find_first(
+                    sheet,
+                    lambda e: e.role == "AXButton" and (e.description or e.title) in ("允许", "Allow"),
+                    max_depth=6,
+                )
+                if allow is not None:
+                    allow.press()
+                    time.sleep(0.8)
+                    return True
+            time.sleep(0.3)
+        return False
+
+    def detach_folder(self) -> None:
+        main = self.main_group()
+        remove = ax.find_first(
+            main, lambda e: e.role == "AXButton" and e.description == "移除", max_depth=4
+        )
+        if remove is not None:
+            remove.press()
+            time.sleep(0.8)
+
+    def attach_folder(self, path: str, deadline: float = 45.0) -> str:
+        """Give the current conversation a working folder.
+
+        Returns "already" when that folder is attached, "recent" when it was
+        picked from the app's own folder menu, or "picked" when it had to go
+        through the file picker.
+        """
+        target = os.path.abspath(os.path.expanduser(path))
+        if not os.path.isdir(target):
+            raise GeminiError(f"not a directory: {path}")
+        name = os.path.basename(target.rstrip("/")) or target
+
+        end = time.time() + deadline
+
+        def time_left() -> float:
+            remaining = end - time.time()
+            if remaining <= 0:
+                raise GeminiError(
+                    "attaching the folder timed out; Gemini may be busy. "
+                    "Try again, or pick the folder once by hand in the app."
+                )
+            return remaining
+
+        current = self.attached_folders()
+        if name in current:
+            return "already"
+        if current:
+            self.detach_folder()
+
+        # 1) the app's own menu already offers this folder
+        menu = self._open_folder_menu()
+        if menu is not None:
+            entry = None
+            for _depth, el in ax.walk(menu, 0, 6):
+                if el.role != "AXMenuItem" or not el.title or el.title == ADD_FOLDER_ITEM:
+                    continue
+                if "AXPress" not in el.action_names():
+                    continue
+                if self._same_path(el.value or "", target) or el.title == name:
+                    entry = el
+                    break
+            if entry is not None:
+                entry.press()
+                self._allow_folder_access()
+                time.sleep(0.8)
+                if name in self.attached_folders():
+                    return "recent"
+
+            add = ax.find_first(menu, lambda e: ADD_FOLDER_ITEM in (e.title or ""), max_depth=4)
+            if add is None:
+                raise GeminiError("'add folder' entry not found in the folder menu")
+            add.press()
+        else:
+            raise GeminiError("folder button not available in this conversation")
+
+        time_left()
+        return self._pick_folder(target, name)
+
+    def _pick_folder(self, target: str, name: str) -> str:
+        """Pick a folder through the macOS file panel."""
+        panel = None
+        for _ in range(24):
+            time.sleep(0.5)
+            panel = next((c for c in self.root.children()
+                          if c.title == FILE_PANEL_TITLE), None)
+            if panel is not None:
+                break
+        if panel is None:
+            raise GeminiError("file panel did not appear")
+
+        time.sleep(1.0)
+        panel.perform("AXRaise")
+        time.sleep(0.5)
+        parent = os.path.dirname(target) or "/"
+        if not self._panel_shows_dir(panel, parent):
+            self._panel_sidebar_goto(panel, parent)
+        if not self._panel_shows_dir(panel, parent):
+            self._cancel_panel(panel)
+            available = ", ".join(f"{n}" for n, _p in self.folder_choices())
+            raise GeminiError(
+                f"the file panel opened in a different folder, so {name!r} cannot be "
+                f"picked automatically. Choose it once by hand in the Gemini app; it "
+                f"then shows up in the folder menu and `--folder` works from then on. "
+                f"Folders the app already offers: {available or '(none)'}"
+            )
+        item = self._find_panel_item(panel, name)
+        if item is None:
+            self._cancel_panel(panel)
+            available = ", ".join(f"{n} ({p})" for n, p in self.folder_choices())
+            raise GeminiError(
+                f"{name!r} is not visible in the file panel, which opens at the last "
+                f"folder used. Pick it once by hand in the Gemini app and it becomes a "
+                f"recent folder. Currently offered: {available or '(none)'}"
+            )
+        center = item.center()
+        if center is None:
+            self._cancel_panel(panel)
+            raise GeminiError("could not locate the folder item on screen")
+        ax.click(*center)
+        time.sleep(0.6)
+
+        choose = ax.find_first(
+            panel,
+            lambda e: e.role == "AXButton" and e.title == CHOOSE_FOLDER_BUTTON,
+            max_depth=14, skip_roles=(),
+        )
+        if choose is None or not choose.enabled:
+            self._cancel_panel(panel)
+            raise GeminiError("the file panel did not accept the selection")
+        choose.press()
+        time.sleep(1.0)
+        self._allow_folder_access()
+        time.sleep(0.8)
+        if name not in self.attached_folders():
+            raise GeminiError(f"picked {name!r} but no folder chip appeared")
+        return "picked"
+
+    def _panel_shows_dir(self, panel: ax.Element, directory: str) -> bool:
+        """True when the panel's visible listing matches the real directory."""
+        try:
+            expected = set(os.listdir(directory))
+        except OSError:
+            return False
+        lists = ax.find_all(panel, lambda e: e.role == "AXList", max_depth=10, skip_roles=())
+        lists.sort(key=lambda l: len(l.children()), reverse=True)
+        for lst in lists[:2]:
+            names = set()
+            # sampling keeps this cheap when the app is busy
+            for item in lst.children()[:24]:
+                label = ax.find_first(item, lambda e: e.role == "AXTextField", max_depth=2)
+                if label is not None and label.value:
+                    names.add(label.value)
+                if len(names) >= 12:
+                    break
+            if len(names) >= 3 and len(names & expected) >= max(3, len(names) * 0.5):
+                return True
+        return False
+
+    def _panel_sidebar_goto(self, panel: ax.Element, directory: str) -> bool:
+        """Jump to a directory using the panel's sidebar shortcuts."""
+        wanted = os.path.basename(directory.rstrip("/")) or "/"
+        rows = ax.find_all(panel, lambda e: e.role == "AXRow", max_depth=8, skip_roles=())
+        for row in rows:
+            label = None
+            for _depth, el in ax.walk(row, 0, 3):
+                if el.role in ("AXStaticText", "AXTextField"):
+                    label = el.value or el.title or el.description
+                    if label:
+                        break
+            if label != wanted:
+                continue
+            center = row.center()
+            if center is None:
+                continue
+            ax.click(*center)
+            time.sleep(1.5)
+            if self._panel_shows_dir(panel, directory):
+                return True
+        return False
+
+    def _find_panel_item(self, panel: ax.Element, name: str):
+        lists = ax.find_all(panel, lambda e: e.role == "AXList", max_depth=10, skip_roles=())
+        lists.sort(key=lambda l: len(l.children()), reverse=True)
+        for lst in lists[:2]:
+            for item in lst.children()[:80]:
+                label = ax.find_first(
+                    item, lambda e: e.role == "AXTextField", max_depth=2
+                )
+                if label is not None and (label.value or "") == name:
+                    return label
+        return None
+
+    def _cancel_panel(self, panel: ax.Element) -> None:
+        cancel = ax.find_first(
+            panel, lambda e: e.role == "AXButton" and e.title == "取消",
+            max_depth=14, skip_roles=(),
+        )
+        if cancel is not None:
+            cancel.press()
+            time.sleep(0.8)
 
     # -- actions -----------------------------------------------------------
     def set_composer_text(self, text: str) -> bool:
