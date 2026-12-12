@@ -46,24 +46,6 @@ def launch() -> int:
     raise NotRunning("Gemini.app did not start")
 
 
-def frontmost_bundle() -> str | None:
-    try:
-        asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True).stdout.strip()
-        if not asn:
-            return None
-        info = subprocess.run(
-            ["lsappinfo", "info", "-only", "bundleid", asn],
-            capture_output=True, text=True,
-        ).stdout
-        # e.g. bundleID="com.apple.Terminal"
-        for part in info.split('"'):
-            if part.startswith("com.") or part.startswith("org."):
-                return part
-    except Exception:
-        pass
-    return None
-
-
 def activate() -> None:
     subprocess.run(["open", "-a", APP_PATH], check=False)
 
@@ -286,12 +268,6 @@ class GeminiApp:
         raise GeminiError(f"conversation not found: {title!r}")
 
     # -- actions -----------------------------------------------------------
-    def focus_composer(self) -> None:
-        activate()
-        time.sleep(0.15)
-        comp = self.composer()
-        comp.focus()
-
     def set_composer_text(self, text: str) -> bool:
         """Try to write into the composer directly (no keystrokes)."""
         comp = self.composer()
@@ -315,29 +291,5 @@ class GeminiApp:
             if btn is not None and btn.enabled:
                 btn.press()
                 return
-        self.composer().focus()
-        ax.post_key(ax.KEY_RETURN)
-
-    def send(self, wait_ui: float = 0.4) -> None:
-        """Press the send affordance (or Return if none is exposed)."""
-        time.sleep(wait_ui)
-        main = self.main_group()
-        for name in ("发送", "Send", "send"):
-            btn = ax.find_first(
-                main,
-                lambda e: e.role == "AXButton" and (
-                    e.description == name or e.title == name
-                    or e.identifier in ("send_button", "sendButton")
-                ),
-                max_depth=4,
-            )
-            if btn is not None:
-                btn.press()
-                return
-        # fall back to pressing Return in the focused composer
-        self.composer().focus()
-        ax.post_key(ax.KEY_RETURN)
-
-    def press_return(self) -> None:
         self.composer().focus()
         ax.post_key(ax.KEY_RETURN)

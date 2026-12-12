@@ -140,16 +140,9 @@ _cg.CGEventKeyboardSetUnicodeString.argtypes = [
 
 kCGHIDEventTap = 0
 kCGEventFlagMaskCommand = 1 << 20
-kCGEventFlagMaskShift = 1 << 17
-kCGEventFlagMaskAlternate = 1 << 19
-kCGEventFlagMaskControl = 1 << 18
 
 # Virtual key codes
 KEY_RETURN = 36
-KEY_TAB = 48
-KEY_ESCAPE = 53
-KEY_V = 9
-KEY_A = 0
 
 
 # --------------------------------------------------------------------------
@@ -353,14 +346,6 @@ class Element:
         v = self.bool_attr("AXEnabled")
         return True if v is None else v
 
-    def frame(self):
-        """(x, y, w, h) or None."""
-        pos = self.get("AXPosition")
-        size = self.get("AXSize")
-        if pos is None or size is None:
-            return None
-        return None  # placeholder; AXPosition needs AXValue extraction
-
     # -- mutation ----------------------------------------------------------
     def settable(self, name: str) -> bool:
         out = ctypes.c_ubyte(0)
@@ -486,16 +471,6 @@ def post_key(keycode: int, flags: int = 0, tap: int = kCGHIDEventTap):
     _cg.CGEventPost(tap, down)
     _cg.CGEventPost(tap, up)
 
-
-def type_text(text: str, tap: int = kCGHIDEventTap):
-    """Post a unicode string as keyboard input (fast path for ASCII)."""
-    buf = (ctypes.c_uint16 * (len(text) + 1))(*[ord(c) for c in text])
-    down = _cg.CGEventCreate(None)
-    _cg.CGEventKeyboardSetUnicodeString(down, len(text), buf)
-    _cg.CGEventPost(tap, down)
-    up = _cg.CGEventCreate(None)
-    _cg.CGEventKeyboardSetUnicodeString(up, len(text), buf)
-    _cg.CGEventPost(tap, up)
 
 
 # --------------------------------------------------------------------------
