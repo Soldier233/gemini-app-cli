@@ -1,0 +1,128 @@
+# gemini-app-cli
+
+用命令行和 Mac 上的 **Gemini 桌面应用**对话：把消息发进去（支持「任务模式」），再把它的回答取回来。
+
+不调 Google API、不需要额外登录、不依赖任何未公开协议 —— 走的是 macOS 的无障碍（Accessibility）接口，
+也就是读屏软件用的那套东西。所以它操作的就是你电脑上那个真实的 Gemini 客户端：同样的账号、同样的模型、
+同样的 MCP 工具与任务执行能力。
+
+```
+$ gcli ask "把 reports/ 里的三个 docx 合并成一份，并生成目录"
+（Gemini 应用里开始跑任务，终端等到结束，把结果打出来）
+```
+
+## 特性
+
+- **任务模式 / 对话模式**：`--mode task` 或 `--mode ask`
+- **后台运行**：不抢焦点、不模拟键盘输入，你把终端放着跑就行
+- **读回答**：纯文本输出，或 `--json` 给脚本用
+- **流式输出**：`--stream` 边生成边打印
+- **多轮**：`--current` 接着当前对话聊，`--chat "标题"` 切到指定对话
+- 其它：`read` / `chats` / `new` / `open` / `mode` / `wait` / `status` / `doctor`
+
+## 需要什么
+
+- macOS 15+，已经安装并登录 **Gemini** 应用（`/Applications/Gemini.app`）
+- Python 3.9+（用系统自带的就行，**没有任何第三方依赖**）
+
+## 第一次使用：给无障碍权限
+
+本工具需要「辅助功能」权限才能读取和控制 Gemini 窗口。授权给 **运行这条命令的程序**：
+
+- 在终端里跑 → 授权你的终端（Terminal / iTerm / VS Code ...）
+- 在别的 App 里跑 → 授权那个 App
+
+```bash
+./gcli doctor --request     # 弹出系统授权提示
+```
+
+然后到 *系统设置 → 隐私与安全性 → 辅助功能*，把对应的 App 打开开关，再：
+
+```bash
+./gcli doctor               # 应该看到 accessibility permission: True
+```
+
+## 用法
+
+不必安装，直接运行 `./gcli`；想全局可用，把仓库目录加进 `PATH`，或者 `pipx install .`。
+
+```bash
+./gcli ask "用一句话解释量子纠缠"                 # 新开一个对话，默认沿用上次的模式
+./gcli ask --mode task "把 docs/ 整理成索引"      # 任务模式
+./gcli ask --mode ask  "写一个快排"               # 对话模式
+./gcli ask --current "继续"                      # 接在当前对话后面
+./gcli ask --chat "中期报告" "再精简 10%"          # 指定对话
+./gcli ask --stream "讲讲 TCP 拥塞控制"           # 边生成边输出
+./gcli ask --json "列出三个 Python Web 框架"       # 给脚本用
+./gcli "直接给一句话"                             # 等价于 gcli ask
+```
+
+其它命令：
+
+```bash
+./gcli status            # 应用状态：进程、模式、模型、是否正在生成
+./gcli read              # 打印当前对话的内容
+./gcli read -n 2         # 只看最后 2 条
+./gcli chats -n 20       # 侧边栏最近的对话
+./gcli open "某个标题"    # 打开某个对话
+./gcli new               # 新建对话
+./gcli mode              # 看当前模式
+./gcli mode task         # 切模式（只对新建的空对话有效，见下）
+./gcli wait              # 等当前这一轮跑完并打印结果
+./gcli doctor --tree     # 打印无障碍树，排查问题用
+```
+
+退出码：`0` 成功，`1` 超时，`2` 环境问题（没授权 / 应用没开）。
+
+## 关于「任务模式」
+
+Gemini 的输入框支持两种模式：
+
+| 模式 | 界面上的名字 | 行为 |
+| --- | --- | --- |
+| `task` | 任务 | 交给 Gemini 当任务去做，可以调工具、跑 MCP、后台执行 |
+| `ask`  | 对话 | 普通问答，回答直接出现在对话里 |
+
+模式选择按钮**只在全新对话里出现**；对话一旦开始，模式就固定了。所以：
+
+- 想换模式 → 加 `--mode task` / `--mode ask`（会自动新建对话再发）
+- 在已有对话里 `--mode` 不生效，这是应用本身的设计
+
+任务模式下较长的任务可能会转成后台任务，这时 `gcli` 会一直等到这一轮结束再返回（`--timeout` 控制上限，
+默认 600 秒，`0` 表示一直等）。
+
+## 它是怎么工作的
+
+1. 通过 PID 找到 Gemini 进程，拿 `AXUIElementCreateApplication` 的根节点
+2. 定位输入框（`AXTextArea`），直接把文本写进 `AXValue` —— **不模拟键盘**，所以不会打断你手头的事
+3. 按 `send_button`（同样是无障碍的 `AXPress`，不需要窗口在前台）
+4. 轮询：`stop_button` 是否存在判断「还在生成」，对话区最后一条有内容的行就是回答
+5. 文本停止变化一小会儿 → 判定结束，返回
+
+每一步都设了消息超时，应用卡住时命令会报错而不是一直挂着。
+
+## 已知限制
+
+- 只支持 **单个窗口**（Gemini 桌面端本来就是单窗口），操作的是当前会话
+- 侧边栏对话很多时（几百个），`chats` 会稍慢；其它命令不受影响
+- 特别长的回答如果被列表虚拟化，滚动区外的内容读不到；目前读到什么返回什么
+- 用户自己发的那一条在无障碍树里只有截断的标题，所以 `read` 里你的问题可能不全，回答是完整的
+- 应用必须装在这个路径：`/Applications/Gemini.app`（可以改 `geminicli/gemini.py` 里的常量）
+
+## 隐私
+
+- 工具只读写 Gemini 窗口里的内容，**不联网、不上报、不落盘**
+- 仓库里没有任何账号信息、令牌或对话记录；`chats` / `read` 只在终端里显示
+- 输出的内容可能包含你的对话，转发/截图/提 issue 时自己注意
+
+## 开发
+
+```
+gcli                 启动脚本
+geminicli/ax.py      ctypes 封装的 Accessibility / CGEvent
+geminicli/gemini.py  Gemini 应用驱动（定位元素、发消息、读回答）
+geminicli/cli.py     命令行入口
+tools/axdump.py      打印无障碍树，调试用
+```
+
+调试时先看 `./gcli doctor --tree --depth 8`，界面上元素的 `AXIdentifier` 基本都能对上。
