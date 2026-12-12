@@ -51,7 +51,7 @@ $ gcli ask "把 reports/ 里的三个 docx 合并成一份，并生成目录"
 ./gcli ask --mode task "把 docs/ 整理成索引"      # 任务模式
 ./gcli ask --mode ask  "写一个快排"               # 对话模式
 ./gcli ask --current "继续"                      # 接在当前对话后面
-./gcli ask --chat "中期报告" "再精简 10%"          # 指定对话
+./gcli ask --chat "项目周报" "再精简 10%"          # 指定对话
 ./gcli ask --stream "讲讲 TCP 拥塞控制"           # 边生成边输出
 ./gcli ask --json "列出三个 Python Web 框架"       # 给脚本用
 ./gcli "直接给一句话"                             # 等价于 gcli ask
@@ -69,6 +69,7 @@ $ gcli ask "把 reports/ 里的三个 docx 合并成一份，并生成目录"
 ./gcli mode              # 看当前模式
 ./gcli mode task         # 切模式（只对新建的空对话有效，见下）
 ./gcli wait              # 等当前这一轮跑完并打印结果
+./gcli ask --force "..."  # 上一轮还没结束时强制发送（会打断它）
 ./gcli doctor --tree     # 打印无障碍树，排查问题用
 ```
 
