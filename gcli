@@ -1,0 +1,4 @@
+#!/bin/sh
+# gcli - drive the Gemini macOS app from the terminal
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec python3 -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from geminicli.cli import main; sys.exit(main())' "$DIR" "$@"
