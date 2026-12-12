@@ -61,6 +61,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="send the message and return immediately")
     ask.add_argument("--activate", action="store_true",
                      help="bring the Gemini app to the front (not needed for normal use)")
+    ask.add_argument("--force", action="store_true",
+                     help="send even if Gemini is still answering the previous message")
 
     read = sub.add_parser("read", aliases=["show"], help="print the open conversation")
     read.add_argument("--json", action="store_true")
@@ -176,6 +178,16 @@ def cmd_ask(args) -> int:
         activate()
         time.sleep(0.3)
 
+    busy = app.is_generating()
+    if busy and not args.force:
+        raise GeminiError(
+            "Gemini is still working on the previous message (possible task in "
+            "progress). Wait for it with `gcli wait`, or pass --force to "
+            "interrupt it."
+        )
+    if busy:
+        console.note("Gemini is busy; proceeding because --force was given")
+
     # pick the conversation
     if args.chat:
         app.open_conversation(args.chat)
@@ -189,7 +201,14 @@ def cmd_ask(args) -> int:
         console.note(f"using open conversation {app.window_title()!r}")
 
     if args.mode:
-        selected = app.set_mode(args.mode)
+        try:
+            selected = app.set_mode(args.mode)
+        except GeminiError as exc:
+            raise GeminiError(
+                f"cannot switch mode here ({exc}); the mode is fixed once a "
+                "conversation has started. Drop --current/--chat to start a new "
+                "conversation in that mode."
+            ) from exc
         console.note(f"mode: {selected}")
     mode = app.current_mode()
 
