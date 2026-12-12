@@ -14,6 +14,7 @@ $ gcli ask "把 reports/ 里的三个 docx 合并成一份，并生成目录"
 ## 特性
 
 - **任务模式 / 对话模式**：`--mode task` 或 `--mode ask`
+- **工作文件夹**：`--folder PATH`，任务模式下手把手指定 Gemini 能读写的目录
 - **后台运行**：不抢焦点、不模拟键盘输入，你把终端放着跑就行
 - **读回答**：纯文本输出，或 `--json` 给脚本用
 - **流式输出**：`--stream` 边生成边打印
@@ -53,6 +54,7 @@ $ gcli ask "把 reports/ 里的三个 docx 合并成一份，并生成目录"
 ./gcli ask --current "继续"                      # 接在当前对话后面
 ./gcli ask --chat "项目周报" "再精简 10%"          # 指定对话
 ./gcli ask --stream "讲讲 TCP 拥塞控制"           # 边生成边输出
+./gcli ask --folder ~/Desktop "把桌面上的报告合并一下"  # 指定工作文件夹
 ./gcli ask --json "列出三个 Python Web 框架"       # 给脚本用
 ./gcli "直接给一句话"                             # 等价于 gcli ask
 ```
@@ -68,6 +70,7 @@ $ gcli ask "把 reports/ 里的三个 docx 合并成一份，并生成目录"
 ./gcli new               # 新建对话
 ./gcli mode              # 看当前模式
 ./gcli mode task         # 切模式（只对新建的空对话有效，见下）
+./gcli folders           # 列出当前能直接指定的文件夹
 ./gcli wait              # 等当前这一轮跑完并打印结果
 ./gcli ask --force "..."  # 上一轮还没结束时强制发送（会打断它）
 ./gcli doctor --tree     # 打印无障碍树，排查问题用
@@ -92,6 +95,28 @@ Gemini 的输入框支持两种模式：
 任务模式下较长的任务可能会转成后台任务，这时 `gcli` 会一直等到这一轮结束再返回（`--timeout` 控制上限，
 默认 600 秒，`0` 表示一直等）。
 
+## 工作文件夹
+
+Gemini 的任务模式可以让它在你指定的一个目录里干活（读文件、跑命令、写结果）。界面上是输入框旁边的
+**「文件夹」**按钮，挂上之后输入框里会出现一个目录小卡片，旁边有「移除」。
+
+命令行里：
+
+```bash
+./gcli folders                                  # 看看现在有哪些可选
+./gcli ask --folder ~/Documents/报告 "把 reports 里的 docx 合并"
+./gcli ask --folder ~/code/my-project "整理一下这个仓库"
+```
+
+它是怎么选的：
+
+1. 先看 Gemini 自己的「文件夹」菜单里有没有这个目录 —— 有就直接点（菜单里是 桌面/文稿/下载 + 最近用过的）
+2. 没有的话会打开系统选目录窗口，替你把目录选中并确认
+3. macOS 第一次让某个目录被应用访问时会弹一个「要允许 Gemini 访问…吗？」的确认框，工具会自动点「允许」
+
+**第一次用一个新目录**：macOS 的目录授权只能由人来给，所以如果工具没能自动选中（比如目录层级很深），
+在应用里手动选一次就好 —— 之后它就会出现在「文件夹」菜单里，`--folder` 直接可用。
+
 ## 它是怎么工作的
 
 1. 通过 PID 找到 Gemini 进程，拿 `AXUIElementCreateApplication` 的根节点
@@ -107,6 +132,7 @@ Gemini 的输入框支持两种模式：
 - 只支持 **单个窗口**（Gemini 桌面端本来就是单窗口），操作的是当前会话
 - 侧边栏对话很多时（几百个），`chats` 会稍慢；其它命令不受影响
 - 特别长的回答如果被列表虚拟化，滚动区外的内容读不到；目前读到什么返回什么
+- 工作文件夹受 macOS 授权限制：全新目录第一次可能需要你在应用里手动选一次
 - 用户自己发的那一条在无障碍树里只有截断的标题，所以 `read` 里你的问题可能不全，回答是完整的
 - 应用必须装在这个路径：`/Applications/Gemini.app`（可以改 `geminicli/gemini.py` 里的常量）
 
@@ -121,7 +147,7 @@ Gemini 的输入框支持两种模式：
 ```
 gcli                 启动脚本
 geminicli/ax.py      ctypes 封装的 Accessibility / CGEvent
-geminicli/gemini.py  Gemini 应用驱动（定位元素、发消息、读回答）
+geminicli/gemini.py  Gemini 应用驱动（定位元素、发消息、读回答、挂文件夹）
 geminicli/cli.py     命令行入口
 tools/axdump.py      打印无障碍树，调试用
 ```

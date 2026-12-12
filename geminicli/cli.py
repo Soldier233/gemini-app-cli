@@ -63,6 +63,12 @@ def build_parser() -> argparse.ArgumentParser:
                      help="bring the Gemini app to the front (not needed for normal use)")
     ask.add_argument("--force", action="store_true",
                      help="send even if Gemini is still answering the previous message")
+    ask.add_argument("-f", "--folder", metavar="PATH",
+                     help="attach this folder as the task working directory")
+
+    folders = sub.add_parser("folders", aliases=["folder"],
+                             help="list folders Gemini can attach to a task")
+    folders.add_argument("--json", action="store_true")
 
     read = sub.add_parser("read", aliases=["show"], help="print the open conversation")
     read.add_argument("--json", action="store_true")
@@ -200,6 +206,11 @@ def cmd_ask(args) -> int:
     else:
         console.note(f"using open conversation {app.window_title()!r}")
 
+    folder = None
+    if getattr(args, "folder", None):
+        folder = app.attach_folder(args.folder)
+        console.note(f"folder {args.folder} ({folder})")
+
     if args.mode:
         try:
             selected = app.set_mode(args.mode)
@@ -247,12 +258,31 @@ def cmd_ask(args) -> int:
             "conversation": title or app.window_title(),
             "mode": mode,
             "model": app.model_name(),
+            "folder": folder or (app.attached_folders() or [None])[0],
             "seconds": round(elapsed, 1),
         }, ensure_ascii=False, indent=2))
     elif not args.stream:
         print(answer)
     else:
         print()
+    return 0
+
+
+def cmd_folders(args) -> int:
+    app = open_app(args)
+    choices = app.folder_choices()
+    attached = app.attached_folders()
+    if args.json:
+        print(json.dumps({"attached": attached,
+                          "available": [{"name": n, "path": p} for n, p in choices]},
+                         ensure_ascii=False, indent=2))
+        return 0
+    if attached:
+        print(f"attached: {', '.join(attached)}")
+    for name, path in choices:
+        print(f"{name:20} {path}")
+    if not choices and not attached:
+        print("no folders offered right now (open a new chat and retry)")
     return 0
 
 
@@ -378,7 +408,8 @@ def cmd_doctor(args) -> int:
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     known = {"ask", "send", "a", "read", "show", "new", "status", "mode", "chats",
-             "list", "open", "wait", "doctor", "-h", "--help", "--version"}
+             "list", "open", "wait", "doctor", "folders", "folder",
+             "-h", "--help", "--version"}
     if argv and argv[0] not in known and not argv[0].startswith("-"):
         argv = ["ask", *argv]
 
@@ -398,6 +429,7 @@ def main(argv=None) -> int:
         "open": cmd_open,
         "wait": cmd_wait,
         "doctor": cmd_doctor,
+        "folders": cmd_folders, "folder": cmd_folders,
     }
     try:
         return handlers[args.command](args)
