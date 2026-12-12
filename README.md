@@ -26,6 +26,30 @@ $ gcli ask "把 reports/ 里的三个 docx 合并成一份，并生成目录"
 - macOS 15+，已经安装并登录 **Gemini** 应用（`/Applications/Gemini.app`）
 - Python 3.9+（用系统自带的就行，**没有任何第三方依赖**）
 
+## 安装
+
+```bash
+git clone git@github.com:Soldier233/gemini-app-cli.git
+cd gemini-app-cli
+./gcli doctor          # 先看看环境和权限
+```
+
+三种用法，任选一种：
+
+```bash
+# 1) 不安装，直接跑
+./gcli ask "用一句话解释量子纠缠"
+
+# 2) 加进 PATH（推荐）：软链到已经在 PATH 里的目录
+ln -s "$PWD/gcli" ~/.local/bin/gcli     # 或者 /usr/local/bin/gcli
+gcli ask "用一句话解释量子纠缠"
+
+# 3) 用 pipx（会生成 gcli 命令）
+pipx install .
+```
+
+升级就是 `git pull` —— 没有依赖、没有构建步骤，改完立刻生效。
+
 ## 第一次使用：给无障碍权限
 
 本工具需要「辅助功能」权限才能读取和控制 Gemini 窗口。授权给 **运行这条命令的程序**：
@@ -45,7 +69,7 @@ $ gcli ask "把 reports/ 里的三个 docx 合并成一份，并生成目录"
 
 ## 用法
 
-不必安装，直接运行 `./gcli`；想全局可用，把仓库目录加进 `PATH`，或者 `pipx install .`。
+下面用 `./gcli` 举例；如果你按上面的方式装过，直接写 `gcli` 也一样。
 
 ```bash
 ./gcli ask "用一句话解释量子纠缠"                 # 新开一个对话，默认沿用上次的模式
