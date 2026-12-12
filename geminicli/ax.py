@@ -7,6 +7,7 @@ system Python 3 (no pyobjc, no compiled extension).
 from __future__ import annotations
 
 import ctypes
+import time
 
 # --------------------------------------------------------------------------
 # Frameworks
@@ -130,6 +131,24 @@ _cg.CGEventPost.argtypes = [ctypes.c_uint32, CFTypeRef]
 _cg.CGEventSetFlags.restype = None
 _cg.CGEventSetFlags.argtypes = [CFTypeRef, ctypes.c_uint64]
 
+class CGPoint(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+class CGSize(ctypes.Structure):
+    _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+
+_cg.CGEventSetIntegerValueField.restype = None
+_cg.CGEventSetIntegerValueField.argtypes = [CFTypeRef, ctypes.c_int32, ctypes.c_int64]
+_cg.CGEventCreateMouseEvent.restype = CFTypeRef
+_cg.CGEventCreateMouseEvent.argtypes = [CFTypeRef, ctypes.c_uint32, CGPoint, ctypes.c_uint32]
+
+_hiservices.AXValueGetType.restype = ctypes.c_int32
+_hiservices.AXValueGetType.argtypes = [CFTypeRef]
+_hiservices.AXValueGetValue.restype = ctypes.c_bool
+_hiservices.AXValueGetValue.argtypes = [CFTypeRef, ctypes.c_int32, ctypes.c_void_p]
+
 _cg.CGEventCreate.restype = CFTypeRef
 _cg.CGEventCreate.argtypes = [CFTypeRef]
 
@@ -139,10 +158,26 @@ _cg.CGEventKeyboardSetUnicodeString.argtypes = [
 ]
 
 kCGHIDEventTap = 0
+kCGSessionEventTap = 1
+
+kAXValueCGPointType = 1
+kAXValueCGSizeType = 2
+
+kCGEventLeftMouseDown = 1
+kCGEventLeftMouseUp = 2
+kCGEventMouseMoved = 5
+kCGMouseEventClickState = 1
+
+kCGEventFlagMaskShift = 1 << 17
+kCGEventFlagMaskControl = 1 << 18
+kCGEventFlagMaskAlternate = 1 << 19
 kCGEventFlagMaskCommand = 1 << 20
 
 # Virtual key codes
 KEY_RETURN = 36
+KEY_ESCAPE = 53
+KEY_G = 5
+KEY_UP = 126
 
 
 # --------------------------------------------------------------------------
@@ -346,6 +381,42 @@ class Element:
         v = self.bool_attr("AXEnabled")
         return True if v is None else v
 
+    # -- geometry ----------------------------------------------------------
+    def position(self):
+        """(x, y) in screen coordinates, or None."""
+        ref = self.raw_attr("AXPosition")
+        if not ref:
+            return None
+        try:
+            if _hiservices.AXValueGetType(ref) != kAXValueCGPointType:
+                return None
+            point = CGPoint()
+            if not _hiservices.AXValueGetValue(ref, kAXValueCGPointType, ctypes.byref(point)):
+                return None
+            return (point.x, point.y)
+        finally:
+            _cf.CFRelease(ref)
+
+    def size(self):
+        ref = self.raw_attr("AXSize")
+        if not ref:
+            return None
+        try:
+            if _hiservices.AXValueGetType(ref) != kAXValueCGSizeType:
+                return None
+            size = CGSize()
+            if not _hiservices.AXValueGetValue(ref, kAXValueCGSizeType, ctypes.byref(size)):
+                return None
+            return (size.width, size.height)
+        finally:
+            _cf.CFRelease(ref)
+
+    def center(self):
+        pos, size = self.position(), self.size()
+        if not pos or not size:
+            return None
+        return (pos[0] + size[0] / 2.0, pos[1] + size[1] / 2.0)
+
     # -- mutation ----------------------------------------------------------
     def settable(self, name: str) -> bool:
         out = ctypes.c_ubyte(0)
@@ -366,6 +437,19 @@ class Element:
         finally:
             _cf.CFRelease(key)
             _cf.CFRelease(val)
+
+    def set_elements(self, name: str, elements) -> int:
+        """Set an attribute to an array of elements (e.g. AXSelectedChildren)."""
+        refs = [e.ref for e in elements]
+        key = _cfstr(name)
+        arr = _cf.CFArrayCreate(
+            None, ctypes.cast(_ref_array(refs), ctypes.c_void_p), len(refs), None
+        )
+        try:
+            return _hiservices.AXUIElementSetAttributeValue(self.ref, key, arr)
+        finally:
+            _cf.CFRelease(key)
+            _cf.CFRelease(arr)
 
     def set_bool(self, name: str, value: bool) -> int:
         key = _cfstr(name)
@@ -462,7 +546,28 @@ def set_timeout(el: Element, seconds: float) -> None:
     _hiservices.AXUIElementSetMessagingTimeout(el.ref, ctypes.c_float(seconds))
 
 
-def post_key(keycode: int, flags: int = 0, tap: int = kCGHIDEventTap):
+def click(x: float, y: float, tap: int = kCGSessionEventTap, move: bool = True,
+          count: int = 1):
+    """Post real mouse clicks at screen coordinates (count=2 for double click)."""
+    point = CGPoint(float(x), float(y))
+    if move:
+        move_event = _cg.CGEventCreateMouseEvent(None, kCGEventMouseMoved, point, 0)
+        if move_event:
+            _cg.CGEventPost(tap, move_event)
+            _cf.CFRelease(move_event)
+        time.sleep(0.05)
+    for n in range(1, count + 1):
+        for kind in (kCGEventLeftMouseDown, kCGEventLeftMouseUp):
+            event = _cg.CGEventCreateMouseEvent(None, kind, point, 0)
+            if event:
+                _cg.CGEventSetIntegerValueField(event, kCGMouseEventClickState, n)
+                _cg.CGEventPost(tap, event)
+                _cf.CFRelease(event)
+            time.sleep(0.03)
+        time.sleep(0.08)
+
+
+def post_key(keycode: int, flags: int = 0, tap: int = kCGSessionEventTap):
     down = _cg.CGEventCreateKeyboardEvent(None, keycode, True)
     up = _cg.CGEventCreateKeyboardEvent(None, keycode, False)
     if flags:
@@ -511,6 +616,8 @@ def find_all(root: Element, pred, max_depth: int = 60, skip_roles=DEFAULT_SKIP) 
 
 
 def find_first(root: Element, pred, max_depth: int = 60, skip_roles=DEFAULT_SKIP) -> Element | None:
+    if root is None:
+        return None
     for _depth, el in walk(root, 0, max_depth, skip_roles):
         if el is root:
             continue
