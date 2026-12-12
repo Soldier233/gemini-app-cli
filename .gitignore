@@ -1,0 +1,17 @@
+# macOS / Python
+.DS_Store
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.env
+
+# local scratch, notes and anything with personal data
+local/
+scratch/
+notes/
+*.local.*
+*.log
