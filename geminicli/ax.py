@@ -55,9 +55,14 @@ _cf.CFArrayGetValueAtIndex.argtypes = [CFTypeRef, ctypes.c_long]
 _cf.CFArrayCreate.restype = CFTypeRef
 _cf.CFArrayCreate.argtypes = [CFTypeRef, ctypes.c_void_p, ctypes.c_long, CFTypeRef]
 
+_cf.CFNumberCreate.restype = CFTypeRef
+_cf.CFNumberCreate.argtypes = [CFTypeRef, ctypes.c_int, ctypes.c_void_p]
+
 _cf.CFStringGetTypeID.restype = ctypes.c_ulong
 _cf.CFArrayGetTypeID.restype = ctypes.c_ulong
 _cf.CFBooleanGetTypeID.restype = ctypes.c_ulong
+
+_kCFNumberDoubleType = 13
 
 _cf.CFBooleanGetValue.restype = ctypes.c_bool
 _cf.CFBooleanGetValue.argtypes = [CFTypeRef]
@@ -462,6 +467,21 @@ class Element:
             )
         finally:
             _cf.CFRelease(key)
+
+    def set_number(self, name: str, value: float) -> int:
+        """Set a numeric attribute; a scroll bar's AXValue scrolls its view (0..1)."""
+        key = _cfstr(name)
+        number = _cf.CFNumberCreate(
+            None, _kCFNumberDoubleType, ctypes.byref(ctypes.c_double(float(value)))
+        )
+        try:
+            if not number:
+                return -1
+            return _hiservices.AXUIElementSetAttributeValue(self.ref, key, number)
+        finally:
+            _cf.CFRelease(key)
+            if number:
+                _cf.CFRelease(number)
 
     def focus(self) -> int:
         return self.set_bool("AXFocused", True)

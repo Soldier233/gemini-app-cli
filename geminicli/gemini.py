@@ -353,8 +353,13 @@ class GeminiApp:
             return False
         return os.path.realpath(os.path.expanduser(a)) == os.path.realpath(os.path.expanduser(b))
 
-    def _allow_folder_access(self, target: str, timeout: float = 1.5) -> bool:
-        """Answer the 'allow Gemini to access this folder' sheet, if shown."""
+    def _allow_folder_access(self, target: str, timeout: float = 10.0) -> bool:
+        """Answer the 'allow Gemini to access this folder' sheet, if shown.
+
+        The sheet lands a second or two after the picker closes, so this waits
+        rather than sampling once: a missed press leaves the sheet up and the
+        folder silently unattached.
+        """
         deadline = time.time() + timeout
         while time.time() < deadline:
             sheet = ax.find_first(self.window(), lambda e: e.role == "AXSheet", max_depth=6)
@@ -472,10 +477,11 @@ class GeminiApp:
         choose.press()
         time.sleep(1.0)
         self._allow_folder_access(target)
-        time.sleep(0.8)
-        if name not in self.attached_folders():
-            raise GeminiError(f"picked {name!r} but no folder chip appeared")
-        return "picked"
+        for _ in range(16):
+            if name in self.attached_folders():
+                return "picked"
+            time.sleep(0.3)
+        raise GeminiError(f"picked {name!r} but no folder chip appeared")
 
     def _navigate_folder_sheet(self, panel: ax.Element, target: str, name: str):
         """Go directly to the folder in a sheet, including in list view."""
@@ -553,10 +559,10 @@ class GeminiApp:
                 f"folder used. Pick it once by hand in the Gemini app and it becomes a "
                 f"recent folder. Currently offered: {available or '(none)'}"
             )
-        center = item.center()
+        center = self._reveal_panel_item(panel, item)
         if center is None:
             self._cancel_panel(panel)
-            raise GeminiError("could not locate the folder item on screen")
+            raise GeminiError(f"could not scroll {name!r} into view in the file panel")
         ax.click(*center)
         time.sleep(0.6)
 
@@ -607,12 +613,75 @@ class GeminiApp:
         lists = ax.find_all(panel, lambda e: e.role == "AXList", max_depth=10, skip_roles=())
         lists.sort(key=lambda l: len(l.children()), reverse=True)
         for lst in lists[:2]:
-            for item in lst.children()[:80]:
+            for item in lst.children():
                 label = ax.find_first(
                     item, lambda e: e.role == "AXTextField", max_depth=2
                 )
                 if label is not None and (label.value or "") == name:
                     return label
+        return None
+
+    @staticmethod
+    def _panel_scroll_area(panel: ax.Element):
+        """The scroll area around the panel's longest listing, if it scrolls."""
+        lists = ax.find_all(panel, lambda e: e.role == "AXList", max_depth=10, skip_roles=())
+        lists.sort(key=lambda l: len(l.children()), reverse=True)
+        for lst in lists[:2]:
+            area = lst.get("AXParent")
+            if isinstance(area, ax.Element) and area.role == "AXScrollArea":
+                bar = area.get("AXVerticalScrollBar")
+                if isinstance(bar, ax.Element) and bar.settable("AXValue"):
+                    return area, bar
+        return None, None
+
+    def _reveal_panel_item(self, panel: ax.Element, item: ax.Element):
+        """Center of a list item, scrolling the listing until it is on screen.
+
+        The panel lays every row out in one tall list, so a folder far down the
+        alphabet sits outside the clipped viewport and cannot be clicked before
+        the view scrolls to it.
+        """
+        center = item.center()
+        if center is None:
+            return None
+        area, bar = self._panel_scroll_area(panel)
+        if area is None:
+            return center
+        origin, extent = area.position(), area.size()
+        if origin is None or extent is None:
+            return center
+        top, bottom = origin[1], origin[1] + extent[1]
+
+        def visible(y: float) -> bool:
+            return top + 2 <= y <= bottom - 2
+
+        if visible(center[1]):
+            return center
+
+        samples: list[tuple[float, float]] = []
+        value = 0.5
+        for _ in range(6):
+            if bar.set_number("AXValue", value) != 0:
+                return None
+            time.sleep(0.35)
+            moved = item.center()
+            if moved is None:
+                return None
+            if visible(moved[1]):
+                return moved
+            samples.append((value, moved[1]))
+            if len(samples) >= 2:
+                (v1, y1), (v2, y2) = samples[-2], samples[-1]
+                slope = (y2 - y1) / (v2 - v1) if v2 != v1 else 0.0
+                if slope:
+                    middle = (top + bottom) / 2.0
+                    nxt = min(1.0, max(0.0, v2 + (middle - y2) / slope))
+                    if all(abs(nxt - v) >= 0.01 for v, _y in samples):
+                        value = nxt
+                        continue
+                break
+            # The first sample only says which way the listing has to move.
+            value = 1.0 if moved[1] > bottom else 0.0
         return None
 
     def _cancel_panel(self, panel: ax.Element) -> None:
