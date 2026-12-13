@@ -131,22 +131,49 @@ def format_status(app: GeminiApp) -> dict:
 
 
 def stream_until_done(app: GeminiApp, console: Console, timeout: float,
-                      stream: bool, first_title: str | None = None):
+                      stream: bool, *, conversation_id: str | None = None,
+                      existing_ids=(), previous_text: str = ""):
     """Poll the app until the answer stops changing. Returns (answer, title, seconds)."""
     start = time.time()
     printed = 0
     last_text = ""
     stable_since = None
-    expected_title = None
+    saw_generation = False
+    switched = ("Lost the selected conversation while waiting. "
+                "Reopen the original chat and run `gcli wait` to retrieve its reply.")
 
     while True:
         elapsed = time.time() - start
+        if timeout and elapsed > timeout:
+            if not stream and last_text:
+                print(last_text, file=sys.stderr)
+            raise TimeoutError(f"no finished reply after {timeout:g}s")
+
+        # A new chat gets its sidebar entry asynchronously. Never sample the
+        # transcript until it has an ID distinct from the pre-send chats.
+        selected = app.selected_conversation_id()
+        if not conversation_id:
+            if not selected:
+                if elapsed >= 10:
+                    raise GeminiError("No selected chat. Show the sidebar and run `gcli wait`.")
+                time.sleep(POLL)
+                continue
+            if selected in existing_ids:
+                raise GeminiError(switched)
+            conversation_id = selected
+        elif selected != conversation_id:
+            raise GeminiError(switched)
         generating = app.is_generating()
         text = app.answer_text()
         title = app.window_title()
-
-        if first_title and expected_title is None and title and title != first_title:
-            expected_title = title
+        # The user can switch during an AX read, even before a streaming print.
+        if app.selected_conversation_id() != conversation_id:
+            raise GeminiError(switched)
+        saw_generation = saw_generation or generating
+        if previous_text and text == previous_text and (generating or not saw_generation):
+            time.sleep(POLL)
+            continue
+        previous_text = ""
 
         if stream and text and len(text) > printed:
             sys.stdout.write(text[printed:])
@@ -161,14 +188,12 @@ def stream_until_done(app: GeminiApp, console: Console, timeout: float,
             # require the text to settle briefly so late tokens are captured
             if stable_since and time.time() - stable_since >= 0.9:
                 break
-        if timeout and elapsed > timeout:
-            raise TimeoutError(f"no finished reply after {timeout:g}s")
         time.sleep(POLL)
 
     if stream and printed < len(last_text):
         sys.stdout.write(last_text[printed:])
         sys.stdout.flush()
-    return last_text, expected_title, time.time() - start
+    return last_text, title, time.time() - start
 
 
 # --------------------------------------------------------------------------
@@ -211,11 +236,9 @@ def cmd_ask(args) -> int:
     else:
         console.note(f"using open conversation {app.window_title()!r}")
 
-    folder = None
-    if getattr(args, "folder", None):
-        folder = app.attach_folder(args.folder)
-        console.note(f"folder {args.folder} ({folder})")
-
+    conversation_id = app.selected_conversation_id()
+    if not (args.chat or args.current) and (conversation_id or app.rows()):
+        raise GeminiError("could not verify a new conversation")
     if args.mode:
         try:
             selected = app.set_mode(args.mode)
@@ -228,42 +251,55 @@ def cmd_ask(args) -> int:
         console.note(f"mode: {selected}")
     mode = app.current_mode()
 
+    folder = None
+    if args.folder:
+        folder = app.attach_folder(args.folder)
+        console.note(f"folder {args.folder} ({folder})")
+
     start_title = app.window_title()
+    model = app.model_name()
+    if args.json and not folder:
+        folder = (app.attached_folders() or [None])[0]
+    existing_ids = set()
+    previous_text = ""
+    if not args.no_wait:
+        if conversation_id:
+            previous_text = app.answer_text()
+        else:
+            existing_ids = {item.identifier for item in app.conversations()}
+    if app.selected_conversation_id() != conversation_id:
+        raise GeminiError("conversation changed before sending")
     if not app.set_composer_text(prompt):
         raise GeminiError(
             "could not write into the composer; "
             "check that the Gemini window is not showing a dialog"
         )
+    if app.selected_conversation_id() != conversation_id:
+        raise GeminiError("conversation changed before sending")
     console.note("press send")
     app.press_send()
 
     if args.no_wait:
         result = {
             "sent": True, "prompt": prompt, "mode": mode,
-            "model": app.model_name(), "conversation": start_title,
+            "model": model, "conversation": start_title,
         }
         print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else "sent")
         return 0
 
-    try:
-        answer, title, elapsed = stream_until_done(
-            app, console, args.timeout, args.stream, start_title
-        )
-    except TimeoutError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        partial = app.answer_text()
-        if partial:
-            print(partial, file=sys.stderr)
-        return 1
+    answer, title, elapsed = stream_until_done(
+        app, console, args.timeout, args.stream, conversation_id=conversation_id,
+        existing_ids=existing_ids, previous_text=previous_text,
+    )
 
     if args.json:
         print(json.dumps({
             "answer": answer,
             "prompt": prompt,
-            "conversation": title or app.window_title(),
+            "conversation": title or start_title,
             "mode": mode,
-            "model": app.model_name(),
-            "folder": folder or (app.attached_folders() or [None])[0],
+            "model": model,
+            "folder": folder,
             "seconds": round(elapsed, 1),
         }, ensure_ascii=False, indent=2))
     elif not args.stream:
@@ -490,6 +526,9 @@ def main(argv=None) -> int:
     }
     try:
         return handlers[args.command](args)
+    except TimeoutError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     except NoPermission as exc:
         print(f"error: {exc}", file=sys.stderr)
         print("Run: gcli doctor", file=sys.stderr)

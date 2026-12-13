@@ -7,6 +7,7 @@ system Python 3 (no pyobjc, no compiled extension).
 from __future__ import annotations
 
 import ctypes
+import re
 import time
 
 # --------------------------------------------------------------------------
@@ -570,9 +571,10 @@ def click(x: float, y: float, tap: int = kCGSessionEventTap, move: bool = True,
 def post_key(keycode: int, flags: int = 0, tap: int = kCGSessionEventTap):
     down = _cg.CGEventCreateKeyboardEvent(None, keycode, True)
     up = _cg.CGEventCreateKeyboardEvent(None, keycode, False)
-    if flags:
-        _cg.CGEventSetFlags(down, flags)
-        _cg.CGEventSetFlags(up, flags)
+    # New events can inherit the previous shortcut's modifiers. In particular,
+    # Return after Go to Folder must not be sent as Command-Shift-Return.
+    _cg.CGEventSetFlags(down, flags)
+    _cg.CGEventSetFlags(up, 0)
     _cg.CGEventPost(tap, down)
     _cg.CGEventPost(tap, up)
 
@@ -664,7 +666,15 @@ def all_text(el: Element, max_depth: int = 30) -> list[str]:
             d = node.description
             if d:
                 out.append(f"[图片: {d}]")
-        for child in node.children():
+        children = node.children()
+        for i, child in enumerate(children):
+            # A Tasks file card places its name and timestamp immediately
+            # before the Open button, as siblings of the actual answer.
+            if (child.role == "AXButton" and child.identifier == "cua_artifact_open_button"
+                    and i >= 2 and len(out) > 2 and re.search(r"\d{1,2}:\d{2}", out[-1])
+                    and all(e.role == "AXStaticText" and e.value == v
+                            for e, v in zip(children[i - 2:i], out[-2:]))):
+                del out[-2:]
             visit(child, depth + 1)
 
     visit(el, 0)

@@ -179,6 +179,12 @@ class GeminiApp:
     def row_text(row: ax.Element) -> str:
         """Readable text of one transcript row."""
         parts = ax.all_text(row)
+        # File tasks can end with a separate backup banner below the reply.
+        if len(parts) == 2 and parts[0] == "info" and ax.find_first(
+            row, lambda e: e.role == "AXLink"
+            and (e.value or e.title or e.description) in ("查看备份", "View backup"),
+        ):
+            return ""
         # de-duplicate consecutive repeats produced by nested hosting views
         out = []
         for part in parts:
@@ -265,6 +271,16 @@ class GeminiApp:
             skip_roles=(),
         )
 
+    def selected_conversation_id(self) -> str | None:
+        """A title may change mid-reply. Use the selected sidebar item instead."""
+        selected = ax.find_first(
+            self.window(),
+            lambda e: e.identifier.startswith("sidebar.conversation.")
+            and e.get("AXSelected") is True,
+            max_depth=12, skip_roles=("AXMenuBar",),
+        )
+        return selected.identifier if selected else None
+
     def open_conversation(self, title: str) -> None:
         wanted = title.strip()
         for btn in self.conversations():
@@ -296,8 +312,9 @@ class GeminiApp:
 
     def _open_folder_menu(self):
         """Press the folder button and return the open menu, or None."""
-        ax.post_key(ax.KEY_ESCAPE)      # never toggle against a stale menu
-        time.sleep(0.35)
+        if self.root.get("AXFrontmost"):
+            ax.post_key(ax.KEY_ESCAPE)  # never dismiss another app's menu
+            time.sleep(0.35)
         main = self.main_group()
         button = ax.find_first(
             main, lambda e: e.role == "AXButton" and e.description == FOLDER_BUTTON,
@@ -332,11 +349,11 @@ class GeminiApp:
 
     @staticmethod
     def _same_path(a: str, b: str) -> bool:
-        if not a or not b:
+        if not a or not b or not os.path.isabs(os.path.expanduser(a)):
             return False
         return os.path.realpath(os.path.expanduser(a)) == os.path.realpath(os.path.expanduser(b))
 
-    def _allow_folder_access(self, timeout: float = 1.5) -> bool:
+    def _allow_folder_access(self, target: str, timeout: float = 1.5) -> bool:
         """Answer the 'allow Gemini to access this folder' sheet, if shown."""
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -347,7 +364,11 @@ class GeminiApp:
                     lambda e: e.role == "AXButton" and (e.description or e.title) in ("允许", "Allow"),
                     max_depth=6,
                 )
-                if allow is not None:
+                # macOS wraps individual path components in bidi isolates.
+                text = "\n".join(ax.all_text(sheet)).translate(
+                    str.maketrans("", "", "\u2066\u2067\u2068\u2069")
+                )
+                if allow is not None and any(self._same_path(line, target) for line in text.splitlines()):
                     allow.press()
                     time.sleep(0.8)
                     return True
@@ -366,9 +387,7 @@ class GeminiApp:
     def attach_folder(self, path: str, deadline: float = 45.0) -> str:
         """Give the current conversation a working folder.
 
-        Returns "already" when that folder is attached, "recent" when it was
-        picked from the app's own folder menu, or "picked" when it had to go
-        through the file picker.
+        Returns "recent" for a verified menu path or "picked" for the file picker.
         """
         target = os.path.abspath(os.path.expanduser(path))
         if not os.path.isdir(target):
@@ -386,11 +405,11 @@ class GeminiApp:
                 )
             return remaining
 
-        current = self.attached_folders()
-        if name in current:
-            return "already"
-        if current:
+        # A chip exposes only the basename. Two workspaces can both be "docs".
+        if self.attached_folders():
             self.detach_folder()
+            if name in self.attached_folders():
+                raise GeminiError("cannot verify the attached path; start a new task")
 
         # 1) the app's own menu already offers this folder
         menu = self._open_folder_menu()
@@ -401,12 +420,12 @@ class GeminiApp:
                     continue
                 if "AXPress" not in el.action_names():
                     continue
-                if self._same_path(el.value or "", target) or el.title == name:
+                if self._same_path(el.value or "", target):
                     entry = el
                     break
             if entry is not None:
                 entry.press()
-                self._allow_folder_access()
+                self._allow_folder_access(target)
                 time.sleep(0.8)
                 if name in self.attached_folders():
                     return "recent"
@@ -426,13 +445,90 @@ class GeminiApp:
         panel = None
         for _ in range(24):
             time.sleep(0.5)
-            panel = next((c for c in self.root.children()
-                          if c.title == FILE_PANEL_TITLE), None)
+            panel = ax.find_first(
+                self.root,
+                lambda e: (e.role == "AXSheet" and e.identifier == "open-panel")
+                or (e.role == "AXWindow" and e.title == FILE_PANEL_TITLE),
+                max_depth=4,
+            )
             if panel is not None:
                 break
         if panel is None:
             raise GeminiError("file panel did not appear")
 
+        if panel.role == "AXSheet":
+            self._navigate_folder_sheet(panel, target, name)
+        else:
+            self._select_folder_item(panel, target, name)
+
+        choose = ax.find_first(
+            panel,
+            lambda e: e.role == "AXButton" and e.title == CHOOSE_FOLDER_BUTTON,
+            max_depth=14, skip_roles=("AXOutline", "AXTable", "AXList", "AXBrowser"),
+        )
+        if choose is None or not choose.enabled:
+            self._cancel_panel(panel)
+            raise GeminiError("the file panel did not accept the selection")
+        choose.press()
+        time.sleep(1.0)
+        self._allow_folder_access(target)
+        time.sleep(0.8)
+        if name not in self.attached_folders():
+            raise GeminiError(f"picked {name!r} but no folder chip appeared")
+        return "picked"
+
+    def _navigate_folder_sheet(self, panel: ax.Element, target: str, name: str):
+        """Go directly to the folder in a sheet, including in list view."""
+        def control(identifier):
+            return ax.find_first(panel, lambda e: e.identifier == identifier, max_depth=6)
+
+        if not self.root.get("AXFrontmost"):
+            activate()
+            time.sleep(0.5)
+        choose = control("OKButton")
+        if not (choose and choose.title == CHOOSE_FOLDER_BUTTON and self.root.get("AXFrontmost")):
+            raise GeminiError("Gemini's folder picker is not active")
+        ax.post_key(ax.KEY_G, ax.kCGEventFlagMaskCommand | ax.kCGEventFlagMaskShift)
+        for _ in range(20):
+            time.sleep(0.1)
+            field = control("PathTextField")
+            if field and field.get("AXFocused"):
+                break
+        else:
+            raise GeminiError("Go to Folder did not open")
+
+        # Let the sheet finish presenting before replacing a remembered path.
+        time.sleep(0.4)
+        path = os.path.join(target, "")
+        if field.set_str("AXValue", path) != 0:
+            raise GeminiError("could not set the folder path")
+        # The selected suggestion exposes the full path, unlike the location
+        # pop-up, which only displays the last component.
+        for _ in range(25):
+            time.sleep(0.15)
+            sheet = control("GoToWindow")
+            row = ax.find_first(sheet, lambda e: e.role == "AXRow" and e.get("AXSelected"),
+                                max_depth=5, skip_roles=())
+            if ax.find_first(row, lambda e: e.role == "AXList"
+                             and self._same_path(e.identifier, target), max_depth=3):
+                break
+        else:
+            raise GeminiError("Go to Folder did not select the requested path")
+        if not (field.value == path and field.get("AXFocused") and self.root.get("AXFrontmost")):
+            raise GeminiError("folder path or focus changed before confirmation")
+        ax.post_key(ax.KEY_RETURN)
+        for _ in range(25):
+            time.sleep(0.15)
+            location = control("where popup")
+            if not control("PathTextField") and location and location.value == name:
+                listing = control("ListView")
+                if listing and listing.get("AXSelectedRows"):
+                    raise GeminiError("unexpected selection inside the requested folder")
+                return
+        raise GeminiError(f"could not verify the destination folder {name!r}")
+
+    def _select_folder_item(self, panel: ax.Element, target: str, name: str):
+        """Select an item in the standalone file panel."""
         time.sleep(1.0)
         panel.perform("AXRaise")
         time.sleep(0.5)
@@ -463,22 +559,6 @@ class GeminiApp:
             raise GeminiError("could not locate the folder item on screen")
         ax.click(*center)
         time.sleep(0.6)
-
-        choose = ax.find_first(
-            panel,
-            lambda e: e.role == "AXButton" and e.title == CHOOSE_FOLDER_BUTTON,
-            max_depth=14, skip_roles=(),
-        )
-        if choose is None or not choose.enabled:
-            self._cancel_panel(panel)
-            raise GeminiError("the file panel did not accept the selection")
-        choose.press()
-        time.sleep(1.0)
-        self._allow_folder_access()
-        time.sleep(0.8)
-        if name not in self.attached_folders():
-            raise GeminiError(f"picked {name!r} but no folder chip appeared")
-        return "picked"
 
     def _panel_shows_dir(self, panel: ax.Element, directory: str) -> bool:
         """True when the panel's visible listing matches the real directory."""
