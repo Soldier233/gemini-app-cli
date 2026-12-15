@@ -19,6 +19,7 @@ $ gcli ask "把 reports/ 里的三个 docx 合并成一份，并生成目录"
 - **读回答**：纯文本输出，或 `--json` 给脚本用
 - **流式输出**：`--stream` 边生成边打印
 - **多轮**：`--current` 接着当前对话聊，`--chat "标题"` 切到指定对话
+- **自动回答权限卡**：`--auto-approve` 在 Gemini 弹出工具授权卡时自动点「始终允许」
 - 其它：`read` / `chats` / `new` / `open` / `mode` / `wait` / `status` / `doctor`
 
 ## 需要什么
@@ -79,6 +80,7 @@ pipx install .
 ./gcli ask --chat "项目周报" "再精简 10%"          # 指定对话
 ./gcli ask --stream "讲讲 TCP 拥塞控制"           # 边生成边输出
 ./gcli ask --folder ~/Desktop "把桌面上的报告合并一下"  # 指定工作文件夹
+./gcli ask --auto-approve --mode task "用 run_shell 执行 ls"  # 自动点「始终允许」
 ./gcli ask --json "列出三个 Python Web 框架"       # 给脚本用
 ./gcli "直接给一句话"                             # 等价于 gcli ask
 ```
@@ -157,6 +159,20 @@ Gemini 的任务模式可以让它在你指定的一个目录里干活（读文�
 3. 首次访问时，工具只会在授权提示中找到匹配的完整路径后点「允许」
 
 如果选择器打开在别的目录（不是目标所在的父目录），可以先在 Gemini 中选一次目录，再用 `--folder` 复用。
+
+## 工具权限卡
+
+任务模式下第一次调用某个工具（本地 MCP、shell、python 等）时，Gemini 会在对话里插一张授权卡：
+「要允许 Gemini 使用“…”吗？」并带「不允许 / 允许一次 / 始终允许」三个按钮。卡片在等回答时这一轮会停在
+「正在等待输入」，`gcli` 不会替你作答。
+
+```bash
+./gcli ask --auto-approve --mode task "用 Gemini Shell 的 run_shell 执行 ls"
+./gcli wait --auto-approve
+```
+
+`--auto-approve` 会在轮询时检测这张卡并点「始终允许」（中文 / English 界面都识别；找不到配对按钮就不点）。
+「始终允许」是账号/设备级的，同一个工具点过一次以后不再弹卡。
 
 ## 它是怎么工作的
 

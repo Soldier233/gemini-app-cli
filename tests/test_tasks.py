@@ -121,6 +121,42 @@ class TaskReplyTests(unittest.TestCase):
             cli.stream_until_done(app, cli.Console(), 0, True)
         app.answer_text.assert_not_called()
 
+    def test_permission_card_is_answered_with_always_allow(self):
+        allow = element("AXButton")
+        allow.description = "始终允许"
+        allow.center.return_value = (120.0, 340.0)
+        once = element("AXButton")
+        once.description = "允许一次"
+        win = element("AXWindow", allow, once)
+        app = GeminiApp.__new__(GeminiApp)
+        app.root = element("AXApplication", AXFrontmost=True)
+        app.window = Mock(return_value=win)
+        with patch.object(ax, "click") as click:
+            self.assertEqual(app.approve_permission_card(), "始终允许")
+        click.assert_called_once_with(120.0, 340.0)
+
+    def test_permission_button_requires_the_companion_choice(self):
+        allow = element("AXButton")
+        allow.description = "Always allow"
+        win = element("AXWindow", allow)
+        app = GeminiApp.__new__(GeminiApp)
+        app.window = Mock(return_value=win)
+        self.assertIsNone(app.permission_approval_button())
+
+    def test_stream_auto_approve_answers_card_and_keeps_waiting(self):
+        app = Mock()
+        app.selected_conversation_id.return_value = "a"
+        app.approve_permission_card.side_effect = ["始终允许", None, None]
+        app.is_generating.side_effect = [False, True, False]
+        app.answer_text.side_effect = ["等待输入", "done", "done"]
+        app.window_title.return_value = "T"
+        with patch.object(cli.time, "sleep"), \
+                patch.object(cli.time, "time", side_effect=range(1, 30)):
+            result = cli.stream_until_done(app, cli.Console(True), 10, False,
+                                           conversation_id="a", auto_approve=True)
+        self.assertEqual(result[0], "done")
+        app.approve_permission_card.assert_called()
+
     def test_wait_timeout_returns_one_and_does_not_reread(self):
         app = Mock()
         app.is_generating.return_value = True

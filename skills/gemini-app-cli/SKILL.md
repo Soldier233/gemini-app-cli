@@ -41,11 +41,21 @@ needed.
 ./gcli ask --current "继续"                  # append to the conversation open in the app
 ./gcli ask --stream "讲讲 TCP 拥塞控制"       # print tokens as they arrive
 ./gcli ask --json "列出三个 Python Web 框架"  # {answer, conversation, mode, model, folder, seconds}
+./gcli ask --auto-approve --mode task "用 run_shell 执行 ls"  # auto-click "Always allow" on permission cards
 ./gcli "直接给一句话"                        # same as `gcli ask`
 ```
 
 A bare `gcli <text>` is an ask. The answer is printed on stdout; progress notes go to stderr
 with `--verbose`.
+
+## Tool permission cards
+
+The first time a task uses a tool (local MCP, shell, python...), Gemini inserts an inline card
+「要允许 Gemini 使用“…”吗？」 with 不允许 / 允许一次 / 始终允许. While it waits the turn stops at
+「正在等待输入」 and `gcli` will not answer it. Pass `--auto-approve` to `ask` or `wait` to
+click 始终允许 (English: Always allow) automatically; the approval is account/device-level, so the
+same tool does not ask again. The flag only presses a button when both the allow and allow-once
+choices of a card are present.
 
 ## Give it a folder
 

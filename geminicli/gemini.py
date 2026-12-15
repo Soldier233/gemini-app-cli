@@ -18,6 +18,11 @@ FILE_PANEL_TITLE = "打开"
 CHOOSE_FOLDER_BUTTON = "选择文件夹"
 STOP_BUTTON = "stop_button"
 SCRUBBER = "chat.turnNavigationScrubber"
+# Inline permission cards ("要允许 Gemini 使用 “run shell” 吗？") show three
+# buttons. "始终允许" persists the approval for that tool on the account/device;
+# "允许一次" only answers this one prompt.
+PERMISSION_ALLOW = ("始终允许", "Always allow")
+PERMISSION_ALLOW_ONCE = ("允许一次", "Allow once")
 
 
 class GeminiError(RuntimeError):
@@ -152,6 +157,54 @@ class GeminiApp:
         if btn is None:
             return False
         return btn.enabled
+
+    # -- inline permission cards --------------------------------------------
+    @staticmethod
+    def _button_label(btn: ax.Element) -> str:
+        return (btn.description or btn.title or "").strip()
+
+    def permission_approval_button(self, always: bool = True) -> ax.Element | None:
+        """Return the approve button of a visible inline permission card."""
+        try:
+            win = self.window()
+        except GeminiError:
+            return None
+
+        def buttons(labels):
+            return ax.find_all(
+                win,
+                lambda e: e.role == "AXButton" and e.enabled
+                and self._button_label(e) in labels,
+                max_depth=30, skip_roles=("AXMenuBar",),
+            )
+
+        primary = PERMISSION_ALLOW if always else PERMISSION_ALLOW_ONCE
+        companion = PERMISSION_ALLOW_ONCE if always else PERMISSION_ALLOW
+        candidates = buttons(primary)
+        # Require the sibling choice as well, so an unrelated control that
+        # happens to carry the same label is never pressed.
+        if not candidates or not buttons(companion):
+            return None
+        return candidates[0]
+
+    def approve_permission_card(self, always: bool = True) -> str | None:
+        """Press "Always allow" on an inline permission card, if one is shown.
+
+        Returns the pressed label, or None when there is no prompt to answer.
+        """
+        btn = self.permission_approval_button(always=always)
+        if btn is None:
+            return None
+        label = self._button_label(btn)
+        if not self.root.get("AXFrontmost"):
+            self.root.set_bool("AXFrontmost", True)
+            time.sleep(0.3)
+        center = btn.center()
+        if center is None:
+            btn.press()
+        else:
+            ax.click(*center)
+        return label
 
     def model_name(self) -> str:
         btn = self._anchor(MAIN_ANCHOR)
