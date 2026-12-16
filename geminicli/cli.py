@@ -64,6 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="bring the Gemini app to the front (not needed for normal use)")
     ask.add_argument("--force", action="store_true",
                      help="send even if Gemini is still answering the previous message")
+    ask.add_argument("--auto-approve", action="store_true",
+                     help="answer Gemini's inline permission cards with 'Always allow'")
     ask.add_argument("-f", "--folder", metavar="PATH",
                      help="attach this folder as the task working directory")
 
@@ -94,6 +96,8 @@ def build_parser() -> argparse.ArgumentParser:
     wait = sub.add_parser("wait", help="wait for the current answer to finish")
     wait.add_argument("-t", "--timeout", type=float, default=DEFAULT_TIMEOUT)
     wait.add_argument("--json", action="store_true")
+    wait.add_argument("--auto-approve", action="store_true",
+                      help="answer Gemini's inline permission cards with 'Always allow'")
 
     doc = sub.add_parser("doctor", help="diagnose permissions and the AX tree")
     doc.add_argument("--request", action="store_true",
@@ -132,7 +136,8 @@ def format_status(app: GeminiApp) -> dict:
 
 def stream_until_done(app: GeminiApp, console: Console, timeout: float,
                       stream: bool, *, conversation_id: str | None = None,
-                      existing_ids=(), previous_text: str = ""):
+                      existing_ids=(), previous_text: str = "",
+                      auto_approve: bool = False):
     """Poll the app until the answer stops changing. Returns (answer, title, seconds)."""
     start = time.time()
     printed = 0
@@ -169,6 +174,13 @@ def stream_until_done(app: GeminiApp, console: Console, timeout: float,
         # The user can switch during an AX read, even before a streaming print.
         if app.selected_conversation_id() != conversation_id:
             raise GeminiError(switched)
+        if auto_approve:
+            pressed = app.approve_permission_card()
+            if pressed:
+                console.note(f"answered permission card: {pressed}")
+                stable_since = None
+                time.sleep(POLL)
+                continue
         saw_generation = saw_generation or generating
         if previous_text and text == previous_text and (generating or not saw_generation):
             time.sleep(POLL)
@@ -290,6 +302,7 @@ def cmd_ask(args) -> int:
     answer, title, elapsed = stream_until_done(
         app, console, args.timeout, args.stream, conversation_id=conversation_id,
         existing_ids=existing_ids, previous_text=previous_text,
+        auto_approve=args.auto_approve,
     )
 
     if args.json:
@@ -395,7 +408,9 @@ def cmd_open(args) -> int:
 def cmd_wait(args) -> int:
     console = Console(False, False)
     app = open_app(args)
-    answer, _title, elapsed = stream_until_done(app, console, args.timeout, False)
+    answer, _title, elapsed = stream_until_done(
+        app, console, args.timeout, False, auto_approve=args.auto_approve
+    )
     if args.json:
         print(json.dumps({"answer": answer, "seconds": round(elapsed, 1)},
                          ensure_ascii=False, indent=2))
